@@ -167,23 +167,36 @@ def bottle_card(i):
     return arr[..., :3], arr[..., 3:] / 255
 CARDS = None
 BOT = None   # (t0, t1)
+BH, BGAP, ROW_Y = 360, 22, 640
 
 def ease(u): u = max(0.0, min(1.0, u)); return 1 - (1 - u) ** 3
-def blend_a(frame, rgb, a, cx, cy, k):
-    if k <= 0: return
-    R.blend(frame, rgb, a * k, cx, cy)
+def bottle_imgs():
+    out = []
+    for p in sorted(glob.glob(BDIR + '*.png'), key=lambda x: os.path.basename(x)):
+        im = Image.open(p).convert('RGBA')
+        im = im.resize((max(1, int(im.width * BH / im.height)), BH), Image.LANCZOS)
+        pad = 40
+        c = Image.new('RGBA', (im.width + pad * 2, im.height + pad * 2), (0, 0, 0, 0))
+        sh = Image.new('L', c.size, 0); sh.paste(im.getchannel('A'), (pad, pad + 14))
+        c.paste((0, 0, 0, 255), (0, 0), sh.filter(ImageFilter.GaussianBlur(14)).point(lambda v: int(v * 0.55)))
+        c.alpha_composite(im, (pad, pad))
+        arr = np.asarray(c).astype(np.float32)
+        out.append((arr[..., :3], arr[..., 3:] / 255, im.width))
+    return out
 
 def draw_bottles(fr, t):
     global CARDS
     if BOT is None or not (BOT[0] <= t < BOT[1]): return
-    if CARDS is None: CARDS = [bottle_card(i) for i in range(4)]
-    tot = CW * 4 + GAP * 3; x0 = (R.W - tot) / 2 + CW / 2
-    for i, (rgb, a) in enumerate(CARDS):
-        u = ease((t - BOT[0] - 0.09 * i) / 0.35)
-        out = ease((BOT[1] - t) / 0.25)
-        k = min(u, out)
+    if CARDS is None: CARDS = bottle_imgs()
+    if not CARDS: return
+    tot = sum(c[2] for c in CARDS) + BGAP * (len(CARDS) - 1)
+    k0 = min(1.0, 1040 / tot); x = (R.W - tot * k0) / 2
+    for i, (rgb, a, w) in enumerate(CARDS):
+        cx = x + w * k0 / 2; x += (w + BGAP) * k0
+        u = ease((t - BOT[0] - 0.08 * i) / 0.35)
+        k = min(u, ease((BOT[1] - t) / 0.25))
         if k <= 0: continue
-        blend_a(fr, rgb, a, x0 + i * (CW + GAP), ROW_Y + 60 * (1 - u), k)
+        R.blend(fr, rgb, a * k, cx, ROW_Y + 70 * (1 - u))
 
 # ---------- compose: хук fade + бөтелкелер ----------
 _bc = R.compose          # render_b.compose
@@ -226,12 +239,6 @@ def build_audio(n, pcs, total, path):
     act = voice[np.abs(voice).max(1) > 800]
     vr = rms(act if len(act) else voice); vpk = float(np.percentile(np.abs(voice), 99.9))
     N_ = len(voice); out = voice.copy()
-    # музыка: 2 с өсіп, соңында 2 с сөнеді
-    mu = _load(ST + 'music.mp3'); mu = mu[int(2.0 * R.SR):]
-    while len(mu) < N_: mu = np.concatenate([mu, mu])
-    mu = mu[:N_] * (vr / rms(mu)) * MIX
-    env = np.ones(N_, np.float32); f = int(1.5 * R.SR); env[:f] = np.linspace(0, 1, f); env[-2 * f:] = np.linspace(1, 0, 2 * f)
-    out += mu * env[:, None]
     def sfx(name, t0, gain=MIX * 2.2):
         s = _load(ST + name); s = s * (vpk / (np.abs(s).max() + 1)) * gain
         o = int(t0 * R.SR); e = min(N_, o + len(s))
@@ -242,7 +249,7 @@ def build_audio(n, pcs, total, path):
     with wave.open(path, 'wb') as w:
         w.setnchannels(2); w.setsampwidth(2); w.setframerate(R.SR)
         w.writeframes(np.clip(out, -32768, 32767).astype(np.int16).tobytes())
-    print(f'  audio: voice rms {vr:.0f}, music x{MIX}', flush=True)
+    print(f'  audio: voice rms {vr:.0f}, sfx only', flush=True)
 R.build_audio = build_audio
 
 if __name__ == '__main__':
